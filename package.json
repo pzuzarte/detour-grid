@@ -1,0 +1,8 @@
+{
+  "name": "detour-grid",
+  "private": true,
+  "description": "A step sequencer with conditional jumps between steps and four voices, which plays in time with the other grids.",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}
