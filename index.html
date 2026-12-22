@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Detour Grid</title>
-<link rel="stylesheet" href="style.css?v=202612221300">
+<link rel="stylesheet" href="style.css?v=202612221500">
 <script>
   // Set before the page draws, so it doesn't flash the other theme.
   try { if (localStorage.getItem("midi-grids-theme") === "light") document.documentElement.dataset.theme = "light"; } catch {}
@@ -14,7 +14,15 @@
 
 <header class="bar">
   <h1>Detour Grid</h1>
-  <select id="patch" aria-label="Load a pattern"></select>
+  <label title="This pattern's key. Off leaves every note free.">Key
+    <select id="root"></select>
+  </label>
+  <label>Scale
+    <select id="scale"></select>
+  </label>
+  <label class="check" title="When on, changing the key moves the pattern's notes into it. When off, notes stay where they are.">
+    <input id="move-notes" type="checkbox" checked> Move notes
+  </label>
   <button id="undo" type="button" data-icon="undo">Undo</button>
   <button id="redo" type="button" data-icon="redo">Redo</button>
   <div class="spacer"></div>
@@ -38,6 +46,19 @@
   <button id="help-open" type="button" title="Help (press ?)" data-icon="help">Help</button>
 </header>
 
+<section class="bar" aria-label="This pattern's file">
+  <label>Pattern <input id="name" type="text" maxlength="40" placeholder="Untitled" title="This pattern's name. Change it, then Save, to keep a new version beside the old one."></label>
+  <span id="name-state" class="pill" role="status"></span>
+  <button id="save" class="primary" type="button" title="Save this pattern (Cmd+S). It goes back to the file it came from, or into the library folder, or it asks where." data-icon="save">Save</button>
+  <button id="save-as" type="button" title="Save this pattern as a new file, choosing its name and folder (Cmd+Shift+S)" data-icon="save-as">Save as&hellip;</button>
+  <button id="open" type="button" title="Open a pattern file from anywhere on this computer" data-icon="open">Open&hellip;</button>
+  <label>Load <select id="patch" title="The starters, and the patterns in your library folder"></select></label>
+  <button id="delp" type="button" hidden>Delete from browser</button>
+  <div class="spacer"></div>
+  <span id="library-where" class="pill library-where">No library folder</span>
+  <button id="library-folder" type="button" data-icon="folder">Choose library folder</button>
+</section>
+
 <section class="bar" aria-label="Playback">
   <button id="play" class="primary" type="button" title="Play or stop (Space)" data-icon="auto">Play</button>
   <label>Tempo <input id="bpm" type="number" min="20" max="300" step="0.1" value="112"></label>
@@ -45,6 +66,7 @@
     <input id="sync" type="checkbox"> Sync
   </label>
   <span id="sync-peers" class="pill" role="status" hidden></span>
+  <button id="keep" type="button" title="Save the last bars you heard, up to 8, as a MIDI file with a track for each voice" data-icon="record">Keep what I just heard</button>
   <span class="divider"></span>
   <span class="group-label">Copy to a grid</span>
   <select id="take-voice" aria-label="Voice to copy"></select>
@@ -114,18 +136,17 @@
   <div class="f"><label for="s_swing">Swing</label><input id="s_swing" type="range" min="0" max="70"></div>
   <div class="f"><label for="s_lift">Lift amount</label><select id="s_lift"></select></div>
   <h2>Roll the dice</h2>
-  <div class="two dice"><select id="root" aria-label="Root note"></select><select id="scale" aria-label="Scale"></select></div>
-  <div class="row"><button id="rnotes" type="button" data-icon="generate">Random notes</button><button id="rdet" type="button" data-icon="generate">Random detours</button></div>
+  <div class="row"><button id="rnotes" type="button" title="New notes in the pattern's key, or the key it sounds like if Key is off" data-icon="generate">Random notes</button><button id="rdet" type="button" data-icon="generate">Random detours</button></div>
 </section>
 
 <section class="card" id="files">
-  <h2>Save and export</h2>
-  <div class="two"><input id="name" type="text" maxlength="40" placeholder="Pattern name" aria-label="Pattern name"><button id="save" class="primary" type="button" data-icon="save">Save</button></div>
-  <button id="delp" type="button" hidden>Delete saved pattern</button>
-  <div class="two"><select id="bars" aria-label="Length of MIDI export"></select><button id="mid" type="button">Export .mid</button></div>
+  <h2>Sessions</h2>
+  <div class="row"><button id="session-save" type="button" title="Save everything as one file: the pattern on the board, your saved patterns, and the outputs and channels" data-icon="save-as">Save session&hellip;</button><button id="session-open" type="button" data-icon="open">Open session&hellip;</button></div>
+  <h2>Export</h2>
+  <div class="two"><select id="bars" aria-label="Length of MIDI export"></select><button id="mid" type="button" title="A fresh run of the pattern as a MIDI file">Export .mid</button></div>
   <div class="row"><button id="copy" type="button">Copy pattern code</button><button id="load" type="button">Load code</button></div>
   <textarea id="code" rows="3" aria-label="Pattern code" placeholder="Paste a pattern code here, then Load code. Codes from the original Detour work too."></textarea>
-  <p>Saved patterns stay in this browser.</p>
+  <input id="file-input" type="file" hidden>
 </section>
 </div>
 </main>
@@ -142,15 +163,26 @@
   <p>Allow MIDI, then choose an output and channel for each voice under Outputs. If the same synth is chosen in another grid too, both will play it. Notes from is None until you choose a keyboard, so a synth's own notes can't change your steps.</p>
   <h3>Copy to a grid</h3>
   <p>Copy keeps the last bars you heard from one voice, with its jumps and chance as they fell. If it hasn't played that long, or the pattern was changed while stopped, it makes a fresh run. Then press Paste in the S-1, Protein, Bass Station, Minitaur or TD-3 grid.</p>
+  <h3>Key and scale</h3>
+  <p>Each pattern can have its own key, or none. With Move notes ticked, changing the key moves the whole pattern into it: a melody keeps its shape, and from Off, each note goes to the nearest one in the key. Undo brings it back. With a key on, Pitch + and Pitch − move by steps of the scale, and the keyboard fades notes outside it, which you can still use. Lift moves by its own number of semitones whatever the key, so amounts other than 12 or 24 can go outside it.</p>
+  <h3>Saving</h3>
+  <p>Choose library folder picks where your patterns are kept, each as its own .detour file. Save puts a pattern there under its name, or back in the file it came from. If you've changed the name, it saves a new pattern and leaves the old one alone. Load lists the starters and everything in the folder, and folders inside it. Without a library folder, Save asks where. To delete or move a saved pattern, use Finder.</p>
+  <p>Save session keeps everything in one file: the pattern on the board, all your saved patterns, and each voice's output and channel. Opening it puts back the board and outputs, and adds any patterns you don't have. It never replaces the ones you do.</p>
+  <p>Keep what I just heard saves the last bars that played, up to 8, from all four voices, with every jump, chance and performance button as it happened. It works after you press Stop too, until you press Play again. It goes in a Takes folder in your library folder, or to Downloads.</p>
   <h3>Keys</h3>
-  <p>Space plays and stops. Left and right choose a step; up and down change its pitch, with Shift for an octave. A to K play notes, with W E T Y U as black keys; Z and X change octave. Hold 1 to 5 for the performance buttons. Backspace clears the step.</p>
+  <p>Cmd+S saves, and Cmd+Shift+S saves as a new file. Space plays and stops. Left and right choose a step; up and down change its pitch, with Shift for an octave. A to K play notes, with W E T Y U as black keys; Z and X change octave. Hold 1 to 5 for the performance buttons. Backspace clears the step.</p>
 </dialog>
 
-<script src="detour.js?v=202612221300"></script>
-<script src="sync.js?v=202612221300"></script>
-<script src="pattern-clipboard.js?v=202612221300"></script>
-<script src="grid-icons.js?v=202612221300"></script>
-<script src="app.js?v=202612221300"></script>
+<script src="music.js?v=202612221500"></script>
+<script src="detour.js?v=202612221500"></script>
+<script src="detour-files.js?v=202612221500"></script>
+<script src="named-file.js?v=202612221500"></script>
+<script src="folder.js?v=202612221500"></script>
+<script src="library-button.js?v=202612221500"></script>
+<script src="sync.js?v=202612221500"></script>
+<script src="pattern-clipboard.js?v=202612221500"></script>
+<script src="grid-icons.js?v=202612221500"></script>
+<script src="app.js?v=202612221500"></script>
 <script>
   // The tools menu closes when you click elsewhere or press Escape.
   document.addEventListener("click", (event) => {

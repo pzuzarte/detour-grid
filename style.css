@@ -135,13 +135,14 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 16px; display
 #kb button { height: auto; border-radius: 0 0 5px 5px; padding: 0 0 5px; font-size: 11px; display: flex; align-items: flex-end; justify-content: center; }
 #kb .w { flex: 1; height: 100%; background: #f4f4f4; color: #15171c; border-color: #8d939e; margin-right: -1px; }
 #kb .k { position: absolute; top: 0; width: 4.4%; height: 60%; background: #15171c; color: #fff; border-color: #6f7480; transform: translateX(-50%); z-index: 1; }
+#kb .w.out { background: #b4b8c0; }
+#kb .k.out { background: #7b808b; }
 #kb button.has { background: var(--accent); color: var(--accent-text); }
 
 #cols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); align-items: start; }
 .f { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; align-items: center; }
 .f select, .two select, .two input { width: 100%; }
 .two { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
-.two.dice { grid-template-columns: 1fr 2fr; }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
 .seg button { padding: 0 4px; }
 .seg button.voice-off { opacity: 0.55; }

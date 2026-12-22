@@ -6,6 +6,7 @@
    Outbox and take() are new here. Outbox holds notes back until just before they're due,
    so Stop can drop them, and ends a note before the same one starts again. take() turns
    what a voice played into a pattern the other grids can paste. */
+const MusicShared=typeof Music==='undefined'?null:Music; // From music.js, in the page.
 const Detour=(()=>{
 const PPQ=96,BAR=PPQ*4,NN=['C','C\u266F','D','E\u266D','E','F','F\u266F','G','A\u266D','A','B\u266D','B'];
 const nname=n=>NN[n%12]+(Math.floor(n/12)-1);
@@ -15,7 +16,9 @@ const SHORT=r=>r[0]=='x'?'×'+r.slice(1):r[0]=='n'?'1/'+r.slice(1):r[0]=='p'?r.s
 const DIRS=[['f','Forwards'],['b','Backwards'],['p','Back and forth'],['r','Random']];
 const PICKS=[['all','All notes'],['low','Lowest note'],['high','Highest note'],['cyc','One at a time'],['rnd','A random note']];
 const SOUNDS=[['pluck','Pluck'],['bass','Bass'],['bell','Bell'],['pad','Pad'],['square','Chip']];
-const SCALES={'Minor pentatonic':[0,3,5,7,10],'Major pentatonic':[0,2,4,7,9],'Minor':[0,2,3,5,7,8,10],'Major':[0,2,4,5,7,9,11],'Dorian':[0,2,3,5,7,9,10],'Lydian':[0,2,4,6,7,9,11],'Whole tone':[0,2,4,6,8,10],'Chromatic':[0,1,2,3,4,5,6,7,8,9,10,11]};
+// The grids' scales, from music.js, with the whole tone one Detour has always had.
+const Music=typeof module!=='undefined'?require('./music.js'):MusicShared;
+const SCALES={...Music.SCALES,wholeTone:{name:'Whole tone',intervals:[0,2,4,6,8,10]}};
 const clamp=(v,a,b,d)=>Number.isFinite(+v)&&v!==null&&v!==''?Math.min(b,Math.max(a,Math.round(+v))):d;
 // The other grids play from 20 to 300 BPM, in tenths, so a shared tempo has to fit.
 const cleanBpm=v=>Number.isFinite(+v)&&v!==null&&v!==''?Math.min(300,Math.max(20,Math.round(+v*10)/10)):112;
@@ -26,8 +29,10 @@ const VD=[{on:true,pace:48,len:70,pat:'1',plen:1,oct:0,pick:'all',vel:92,ch:1,sn
  {on:true,pace:96,len:80,pat:'1',plen:1,oct:-1,pick:'low',vel:96,ch:2,snd:'bass',prob:100},
  {on:false,pace:24,len:60,pat:'1',plen:8,oct:1,pick:'cyc',vel:60,ch:3,snd:'bell',prob:100},
  {on:false,pace:192,len:110,pat:'1',plen:1,oct:0,pick:'all',vel:52,ch:4,snd:'pad',prob:100}];
+// A pattern's key, { root, scale }, or null for none, where every note is as good as another.
+const cleanKey=k=>k&&Number.isInteger(k.root)&&k.root>=0&&k.root<12&&Object.hasOwn(SCALES,k.scale)?{root:k.root,scale:k.scale}:null;
 function norm(o){o=o&&typeof o=='object'?o:{};const st=Array.isArray(o.steps)?o.steps:[],vs=Array.isArray(o.voices)?o.voices:[];
-  return{v:1,name:String(o.name||'').slice(0,40),bpm:cleanBpm(o.bpm),swing:clamp(o.swing,0,70,0),size:[4,8,12,16,24,32,48,64].includes(o.size)?o.size:16,pace:oneOf(o.pace,PACES,48),dir:oneOf(o.dir,DIRS,'f'),lift:clamp(o.lift,-24,24,12),
+  return{v:1,name:String(o.name||'').slice(0,40),bpm:cleanBpm(o.bpm),key:cleanKey(o.key),swing:clamp(o.swing,0,70,0),size:[4,8,12,16,24,32,48,64].includes(o.size)?o.size:16,pace:oneOf(o.pace,PACES,48),dir:oneOf(o.dir,DIRS,'f'),lift:clamp(o.lift,-24,24,12),
   steps:Array.from({length:64},(_,i)=>{const s=st[i]||{},d=s.d;return{n:[...new Set((Array.isArray(s.n)?s.n:[]).map(x=>clamp(x,0,127,60)))].sort((a,b)=>a-b).slice(0,8),m:['rest','skip'].includes(s.m)?s.m:'note',
     d:d&&oneOf(d.r,RULES,'')?{r:d.r,to:clamp(d.to,0,63,0),el:d.el==null?null:clamp(d.el,0,63,null)}:null}}),
   voices:VD.map((D,i)=>{const v={...D,...vs[i]};return{on:!!v.on,pace:oneOf(v.pace,PACES,D.pace),len:clamp(v.len,5,200,70),pat:(String(v.pat).replace(/[^01]/g,'')+'0'.repeat(16)).slice(0,16),plen:clamp(v.plen,1,16,1),oct:clamp(v.oct,-3,3,0),pick:oneOf(v.pick,PICKS,'all'),vel:clamp(v.vel,1,127,90),ch:clamp(v.ch,1,16,i+1),snd:oneOf(v.snd,SOUNDS,'pluck'),prob:clamp(v.prob,0,100,100)}})}}
@@ -79,12 +84,52 @@ class Engine{
 
 
 /* ---------- MIDI file ---------- */
-function smf(S,bars,channels=[1,2,3,4]){const e=new Engine(()=>S,{nudge:0}),tr=S.voices.map(()=>[]);
-  for(let t=0;t<bars*PPQ*4;t++)for(const x of e.run().ev)for(const n of x.n){const a=Math.round(t+x.off);tr[x.i].push([a,1,143+channels[x.i],n,x.vel],[Math.max(a+1,Math.round(a+x.dur)-1),0,127+channels[x.i],n,0])}
-  const vl=n=>{const o=[n&127];while(n>>=7)o.unshift(n&127|128);return o},u4=n=>[n>>>24,n>>16&255,n>>8&255,n&255],ck=(id,b)=>[...id].map(c=>c.charCodeAt(0)).concat(u4(b.length),b),us=Math.round(6e7/S.bpm);
+/* Turns what was played, from the tick from on, into a MIDI file with a track for each voice.
+   A note ends by the time the same one starts again, as it does when it's played live. */
+function midiFile(played,bpm,{from=0,channels=[1,2,3,4]}={}){
+  const tracks=channels.map(()=>[]);
+  const last=new Map;
+  const notes=played.filter(e=>e.tick>=from).flatMap(e=>e.n.map(n=>({voice:e.i,n,vel:e.vel,start:Math.round(e.tick-from+e.off),dur:e.dur})))
+    .sort((a,b)=>a.start-b.start);
+  for(const note of notes){
+    note.end=Math.max(note.start+1,Math.round(note.start+note.dur)-1);
+    const key=note.voice+'|'+note.n,before=last.get(key);
+    if(before)before.end=Math.max(before.start+1,Math.min(before.end,note.start));
+    last.set(key,note);
+  }
+  for(const {voice,n,vel,start,end} of notes)tracks[voice].push([start,1,143+channels[voice],n,vel],[end,0,127+channels[voice],n,0]);
+  const vl=n=>{const o=[n&127];while(n>>=7)o.unshift(n&127|128);return o},u4=n=>[n>>>24,n>>16&255,n>>8&255,n&255],ck=(id,b)=>[...id].map(c=>c.charCodeAt(0)).concat(u4(b.length),b),us=Math.round(6e7/bpm);
   const T=[ck('MTrk',[0,255,81,3,us>>16&255,us>>8&255,us&255,0,255,88,4,4,2,24,8,0,255,47,0])];
-  tr.forEach((ev,i)=>{if(!ev.length)return;ev.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);const nm=[...'Voice '+(i+1)].map(c=>c.charCodeAt(0)),b=[0,255,3,nm.length,...nm];let p=0;for(const x of ev){for(const y of vl(x[0]-p))b.push(y);b.push(x[2],x[3],x[4]);p=x[0]}b.push(0,255,47,0);T.push(ck('MTrk',b))});
-  return new Uint8Array([...ck('MThd',[0,1,0,T.length,0,PPQ]),...T.flat()])}
+  tracks.forEach((ev,i)=>{if(!ev.length)return;ev.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);const nm=[...'Voice '+(i+1)].map(c=>c.charCodeAt(0)),b=[0,255,3,nm.length,...nm];let p=0;for(const x of ev){for(const y of vl(x[0]-p))b.push(y);b.push(x[2],x[3],x[4]);p=x[0]}b.push(0,255,47,0);T.push(ck('MTrk',b))});
+  return new Uint8Array([...ck('MThd',[0,1,0,T.length,0,PPQ]),...T.flat()]);
+}
+// A pattern as a MIDI file, with chance rolled afresh.
+const smf=(S,bars,channels)=>midiFile(roll(S,bars),S.bpm,{channels});
+
+/* ---------- keys ---------- */
+
+const tidy=notes=>[...new Set(notes)].sort((a,b)=>a-b);
+const isInKey=(note,key)=>!key||Music.inKey(note,key.root,key.scale);
+
+/* A step's notes in a new key, keeping their places in the scale, as the other grids do.
+   From no key, each goes to the nearest note in the new one. */
+function moveToKey(notes,from,to){
+  if(!to)return notes;
+  const {root,scale}=from||{root:to.root,scale:'chromatic'};
+  return tidy(notes.map(note=>Music.mapNote(note,root,scale,to.root,to.scale)));
+}
+
+// A step's notes one step of the scale up (1) or down (-1), or a semitone with no key. A
+// note outside the key goes to the next one in it. Unchanged if any would leave the range.
+function stepNotes(notes,by,key){
+  const moved=notes.map(note=>key?Music.stepsAbove(note,by>0&&!isInKey(note,key)?0:by,key.root,key.scale):note+by);
+  return moved.every(note=>note>=0&&note<128)?tidy(moved):notes;
+}
+
+// The key a pattern sounds like, or null if it has no notes.
+function guessKey(S){
+  return Music.detectKey(S.steps.slice(0,S.size).flatMap((step,i)=>step.m==='note'?step.n.map(note=>({note,length:1,time:i?1:0})):[]));
+}
 
 /* ---------- notes on their way out ---------- */
 
@@ -146,7 +191,7 @@ function take(played,voice,bars,{from=0,pace=48}={}){
   return{span,triplet:TRIPLETS.includes(pace),notes};
 }
 
-return{BAR,CLIP,DIRS,Engine,NN,Outbox,PACES,PICKS,PPQ,PRE,RULES,SCALES,SHORT,SOUNDS,clamp,cleanBpm,nname,norm,roll,smf,take};
+return{BAR,CLIP,DIRS,Engine,NN,Outbox,PACES,PICKS,PPQ,PRE,RULES,SCALES,SHORT,SOUNDS,clamp,cleanBpm,guessKey,isInKey,midiFile,moveToKey,nname,norm,roll,smf,stepNotes,take};
 })();
 
 if(typeof module!=='undefined')module.exports=Detour;

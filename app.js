@@ -1,5 +1,6 @@
 "use strict";
-/* The Detour Grid page. Patterns and the engine are in detour.js, and playing in time with
+/* The Detour Grid page. Patterns and the engine are in detour.js, what
+   files hold in detour-files.js, and playing in time with
    the other grids in sync.js. Notes are timed by performance.now(), the clock MIDI and
    sync.js use, and turned into the audio clock only for the built-in sound. */
 const { BAR, DIRS, Engine, NN, Outbox, PACES, PICKS, PPQ, PRE, RULES, SCALES, SHORT, SOUNDS, clamp, cleanBpm, nname, norm } = Detour;
@@ -26,6 +27,13 @@ let redos = [];
 let lastKey = "";
 let lastTime = 0;
 let saved = [];
+/* The file the pattern on the board belongs to, or null: { label, path } for one in the
+   library folder, or { label, key } for one saved elsewhere (see named-file.js). label is
+   the pattern's name when it was saved or opened, so a renamed one is saved as new.
+   Undo brings this back with the pattern. */
+let file = store.get("file", null);
+let baseline = JSON.stringify(norm(JSON.parse(store.get("baseline", null) ?? JSON.stringify(S)))); // The pattern as last saved or loaded.
+let lastKeyUsed = S.key || { root: 0, scale: "minor" }; // What Key or Scale turns on with.
 const held = { hold: false, rev: false, lift: false, det: false, nudge: 0 };
 
 function say(text, isError = false) {
@@ -33,11 +41,13 @@ function say(text, isError = false) {
   $("status").classList.toggle("error", isError);
 }
 
+const snapshot = () => ({ text: JSON.stringify(S), file, baseline });
+
 // Changes the pattern, keeping the old one for Undo. Changes with the same key close
 // together, such as dragging a slider, are undone as one.
 function edit(change, key = "") {
   const now = Date.now();
-  const before = JSON.stringify(S);
+  const before = snapshot();
   if (!key || key !== lastKey || now - lastTime > 900) {
     undos.push(before);
     if (undos.length > 150) undos.shift();
@@ -61,8 +71,10 @@ function replacePattern(next) {
 
 function moveHistory(from, to, message) {
   if (!from.length) return;
-  to.push(JSON.stringify(S));
-  replacePattern(JSON.parse(from.pop()));
+  to.push(snapshot());
+  const back = from.pop();
+  replacePattern(JSON.parse(back.text));
+  ({ file, baseline } = back);
   lastKey = "";
   draw();
   say(message);
@@ -70,9 +82,13 @@ function moveHistory(from, to, message) {
 const undo = () => moveHistory(undos, redos, "Undone.");
 const redo = () => moveHistory(redos, undos, "Redone.");
 
-function setPattern(pattern, message) {
+function setPattern(pattern, message, from = null) {
   const other = $("sync").checked && cleanBpm(pattern.bpm) !== S.bpm;
-  edit(() => replacePattern(copyOf(pattern)));
+  edit(() => {
+    replacePattern(copyOf(pattern));
+    file = from;
+    baseline = JSON.stringify(S);
+  });
   say(message + (other ? ` The tempo stays at ${S.bpm}, as Sync is on.` : ""));
 }
 
@@ -244,7 +260,9 @@ let engine = null;
 let nextTime = 0; // When the engine's next tick falls.
 let shown = []; // What the board shows, once its time comes.
 let played = []; // The last bars' notes, for Copy.
-let playedFrom = 0; // The first tick a take can start from.
+let playedFrom = 0; // The first tick a take of this pattern can start from.
+let heardFrom = 0; // The first tick that what was heard can be kept from.
+let heardBpm = 120;
 
 const msPerTick = () => 60000 / S.bpm / PPQ;
 
@@ -266,9 +284,9 @@ function queueNote(voice, note, velocity, at, durationMs) {
   });
 }
 
-// Drops the notes kept for Copy, so a take only holds this pattern.
+// Copy only takes this pattern, so it starts again from here. Keep what I just heard
+// still has everything that played.
 function forgetPlayed() {
-  played = [];
   playedFrom = playing ? Math.ceil(engine.tick / BAR) * BAR : Infinity;
 }
 
@@ -278,6 +296,7 @@ function skipMissedBeats(now) {
   engine.tick += beats * PPQ;
   nextTime += beats * beat;
   forgetPlayed();
+  heardFrom = playedFrom;
 }
 
 function pump() {
@@ -295,6 +314,7 @@ function pump() {
       if (out.moved || out.vt.length) shown.push({ t: nextTime, ...out });
       nextTime += ms;
     }
+    heardBpm = S.bpm;
     while (played.length && played[0].tick < engine.tick - 9 * BAR) played.shift();
   }
   outbox.flush(horizon);
@@ -309,6 +329,7 @@ function start({ startAt = null, fromLink = false } = {}) {
   shown = [];
   played = [];
   playedFrom = 0;
+  heardFrom = 0;
   playing = true;
   $("play").textContent = "Stop";
   pump();
@@ -474,9 +495,13 @@ function draw() {
   if (document.activeElement !== $("name")) $("name").value = S.name;
   $("undo").disabled = !undos.length;
   $("redo").disabled = !redos.length;
+  $("root").value = S.key ? S.key.root : "off";
+  $("scale").value = S.key ? S.key.scale : "off";
   drawKeys();
   drawPatterns();
   store.set("now", S);
+  store.set("file", file);
+  store.set("baseline", baseline);
 }
 
 function drawArcs() {
@@ -505,7 +530,7 @@ function drawKeys() {
   for (let index = 0; index < 24 && base + index < 128; index += 1) {
     const note = base + index;
     const black = [1, 3, 6, 8, 10].includes(index % 12);
-    html += `<button type="button" data-n="${note}" class="${black ? "k" : "w"}${notes.includes(note) ? " has" : ""}" aria-label="${nname(note)}"${black ? ` style="left:${(whites / 14) * 100}%"` : ""}>${index % 12 === 0 ? nname(note) : ""}</button>`;
+    html += `<button type="button" data-n="${note}" class="${black ? "k" : "w"}${notes.includes(note) ? " has" : ""}${Detour.isInKey(note, S.key) ? "" : " out"}" aria-label="${nname(note)}"${black ? ` style="left:${(whites / 14) * 100}%"` : ""}>${index % 12 === 0 ? nname(note) : ""}</button>`;
     if (!black) whites += 1;
   }
   $("kb").innerHTML = html;
@@ -513,21 +538,31 @@ function drawKeys() {
     : `Notes switch on and off in step ${sel + 1}; pick several for a chord. Step entry fills steps one after another.`;
 }
 
+// The Load menu, and whether the pattern on the board is saved.
 function drawPatterns() {
   const select = $("patch");
   select.textContent = "";
   const add = (label, items, key) => {
+    if (!items.length) return;
     const group = document.createElement("optgroup");
     group.label = label;
     items.forEach((item, index) => group.append(new Option(item.name, key + index)));
     select.append(group);
   };
   add("Starters", PRE, "p");
-  if (saved.length) add("Saved here", saved, "s");
-  const own = saved.findIndex((item) => item.name === S.name);
-  const starter = PRE.findIndex((item) => item.name === S.name);
-  select.value = own >= 0 ? `s${own}` : starter >= 0 ? `p${starter}` : "";
+  add("Library folder", library.items, "l");
+  add("Saved in this browser", saved, "s");
+  const named = (list) => list.findIndex((item) => item.name === S.name);
+  const changed = JSON.stringify(S) !== baseline;
+  const inFolder = file?.path ? library.items.findIndex((item) => item.name === file.path) : -1;
+  const own = file ? -1 : named(saved);
+  const starter = file ? -1 : named(PRE);
+  select.value = inFolder >= 0 ? `l${inFolder}` : own >= 0 ? `s${own}` : starter >= 0 && !changed ? `p${starter}` : ""; // So an edited starter can be picked again.
   $("delp").hidden = own < 0;
+
+  const kept = file || own >= 0;
+  $("name-state").textContent = kept ? (changed ? "Edited" : "Saved") : starter >= 0 && !changed ? "Starter" : "Not saved";
+  $("name-state").className = `pill ${kept && !changed ? "ok" : changed ? "warn" : ""}`;
 }
 
 /* ---------- editing ---------- */
@@ -576,12 +611,42 @@ function enterNote(note, velocity = 90) {
   });
 }
 
+// By a step of the scale, or an octave.
 function shiftPitch(by) {
   edit(() => {
     const step = S.steps[sel];
-    if (step.n.every((note) => note + by >= 0 && note + by < 128)) step.n = step.n.map((note) => note + by);
+    const octave = Math.abs(by) === 12;
+    if (!octave) step.n = Detour.stepNotes(step.n, by, S.key);
+    else if (step.n.every((note) => note + by >= 0 && note + by < 128)) step.n = step.n.map((note) => note + by);
   }, `pitch${sel}`);
   hearStep(S.steps[sel]);
+}
+
+// "D minor", but "D Dorian", as the modes are named after places.
+function keyName({ root, scale }) {
+  const { name } = SCALES[scale];
+  return `${NN[root]} ${/^(Dorian|Phrygian|Lydian|Mixolydian|Locrian)$/.test(name) ? name : name.toLowerCase()}`;
+}
+
+// Changes the pattern's key, moving its notes into it if Move notes is on. null is no key.
+function setKey(next) {
+  const from = S.key;
+  if (from?.root === next?.root && from?.scale === next?.scale) return;
+  if (next) lastKeyUsed = next;
+  const move = Boolean(next) && $("move-notes").checked;
+  let moved = 0;
+  edit(() => {
+    S.key = next;
+    if (!move) return;
+    for (const step of S.steps) {
+      const notes = Detour.moveToKey(step.n, from, next);
+      if (String(notes) !== String(step.n)) moved += 1;
+      step.n = notes;
+    }
+  });
+  if (!next) say("Key off. Notes stay where they are.");
+  else if (!move) say(`Key: ${keyName(next)}. Notes weren't moved.`);
+  else say(moved ? `Key: ${keyName(next)}. Moved the notes in ${count(moved, "step")} to fit. Undo brings them back.` : `Key: ${keyName(next)}. Every note already fits it.`);
 }
 
 const clearStep = () => edit(() => { S.steps[sel] = { n: [], m: "note", d: null }; });
@@ -600,38 +665,277 @@ function perform(which, on) {
 }
 
 /* ---------- saving ---------- */
-function savePattern() {
-  const name = $("name").value.trim();
+const patternFiles = NamedFile.create({ db: "detour-grid-files", id: "detour-pattern", extension: ".detour", description: "Detour patterns", mime: "application/json" });
+const sessionFiles = NamedFile.create({ db: "detour-grid-files", id: "detour-session", extension: ".detoursession", description: "Detour sessions", mime: "application/json" });
+const library = SoundFolder.create({ db: "detour-grid-library", extension: ".detour", check: DetourFiles.readPattern, deep: true });
+const libraryReady = () => library.status === "ready";
+const count = (number, thing) => `${number} ${thing}${number === 1 ? "" : "s"}`;
+const { baseOf, dirOf } = SoundFolder;
+
+// Runs something that uses files, saying so if it fails. Only one runs at a time.
+let filing = false;
+async function withFiles(job) {
+  if (filing) {
+    say("Still finishing with the last file. Try again in a moment.");
+    return;
+  }
+  filing = true;
+  try {
+    await job();
+  } catch (error) {
+    // Chrome only opens its file dialogs straight after a click, and a question about
+    // permission in between can use that up.
+    say(error.name === "SecurityError" ? "Chrome needs another click for that. Press the button again." : `That didn't work: ${error.message}`, true);
+  } finally {
+    filing = false;
+  }
+}
+
+// Ties the pattern on the board to the file it was just saved in, under the file's name.
+function savedTo(name, where) {
+  S.name = name.slice(0, 40);
+  file = { label: S.name, ...where };
+  baseline = JSON.stringify(S);
+  draw();
+}
+
+function renderLibrary() {
+  LibraryButton.render($("library-folder"), $("library-where"), library.status, library.folder?.name);
+  drawPatterns();
+}
+
+/* Patterns saved in the browser move into the library folder once there is one. Each is
+   only taken out of the browser after its file has been read back. */
+async function moveIntoLibrary() {
+  if (!libraryReady() || !saved.length) return 0;
+  const incoming = saved.map((pattern) => ({ name: SoundFolder.cleanName(pattern.name) || "Untitled", pattern }));
+  for (const { name, pattern } of DetourFiles.missing(incoming, libraryPatterns())) await library.add(name, DetourFiles.packPattern(pattern));
+  await library.refresh();
+  const left = DetourFiles.missing(incoming, libraryPatterns()).map((item) => item.pattern);
+  const moved = saved.length - left.length;
+  saved = left;
+  store.set("saved", saved);
+  return moved;
+}
+
+const libraryPatterns = () => library.items.map((item) => ({ name: item.name, pattern: DetourFiles.readPattern(item.bytes) }));
+const moveNote = (moved) => (moved ? ` ${count(moved, "pattern")} saved in this browser moved into it.` : "");
+
+async function chooseLibrary() {
+  if (!await library.choose({ another: libraryReady() })) return;
+  const moved = await moveIntoLibrary();
+  renderLibrary();
+  say(libraryReady() ? `Your library is "${library.folder.name}", with ${count(library.items.length, "pattern")}.${moveNote(moved)}` : "That folder couldn't be read. Choose it again.", !libraryReady());
+}
+
+async function restoreLibrary() {
+  await library.restore();
+  const moved = await moveIntoLibrary();
+  renderLibrary();
+  if (moved) say(`Your library is "${library.folder.name}".${moveNote(moved)}`);
+}
+
+// Saves in the browser, for browsers that can't save files.
+function saveInBrowser() {
+  const name = S.name.trim();
   if (!name || PRE.some((item) => item.name === name)) {
     say(name ? "That name belongs to a starter. Choose another." : "Give the pattern a name first.", true);
     $("name").focus();
     return;
   }
-  edit(() => { S.name = name; });
   const index = saved.findIndex((item) => item.name === name);
   if (index < 0) saved.push(copyOf(S));
   else saved[index] = copyOf(S);
   const kept = store.set("saved", saved);
+  if (kept) baseline = JSON.stringify(S);
+  draw();
   say(kept ? `Saved ${name} in this browser.` : "This browser would not save it. Copy the pattern code instead.", !kept);
-  drawPatterns();
+}
+
+/* Save goes back to the pattern's own file. A new or renamed pattern goes in the library
+   folder under its name, if that's free. Otherwise the Save dialog asks. */
+async function savePattern() {
+  const name = S.name.trim();
+  const same = file && file.label === S.name;
+  // The folder may need allowing again, which has to follow straight from the click.
+  if (library.status === "permission" && !(same && file.key)) {
+    if (!await library.choose()) return;
+    renderLibrary();
+  }
+  if (same && file.path && libraryReady()) {
+    const item = library.items.find((other) => other.name === file.path);
+    if (item) {
+      await library.update(item, DetourFiles.packPattern(S));
+      savedTo(S.name, { path: item.name });
+      say(`Saved "${S.name}" in your library.`);
+      return;
+    }
+  }
+  if (same && file.key) {
+    const done = await patternFiles.save(file.key, () => DetourFiles.packPattern(S));
+    if (done) {
+      savedTo(S.name, { key: file.key });
+      if (libraryReady()) await library.refresh();
+      renderLibrary();
+      say(`Saved "${S.name}".`);
+      return;
+    }
+  }
+  const clean = SoundFolder.cleanName(name);
+  const taken = [...library.items, ...PRE].some((item) => item.name.toLowerCase() === clean.toLowerCase());
+  if (libraryReady() && clean && !taken) {
+    const path = await library.add(clean, DetourFiles.packPattern({ ...S, name: clean.slice(0, 40) }));
+    savedTo(baseOf(path), { path });
+    say(`Saved "${S.name}" in your library.`);
+    return;
+  }
+  await savePatternAs();
+}
+
+async function savePatternAs() {
+  if (!patternFiles.supported()) {
+    saveInBrowser();
+    return;
+  }
+  const key = NamedFile.newKey();
+  const done = await patternFiles.saveAs(key, SoundFolder.cleanName(S.name), () => DetourFiles.packPattern(S), libraryReady() ? { startIn: library.folder } : {});
+  if (!done) return;
+  // The file's name is the pattern's, so it's written once more with that inside.
+  savedTo(done.name, { key });
+  await patternFiles.write(done.handle, DetourFiles.packPattern(S));
+  if (libraryReady()) {
+    await library.refresh();
+    const path = await library.folder.resolve(done.handle);
+    if (path) savedTo(S.name, { path: patternFiles.withoutExtension(path.join("/")) });
+  }
+  renderLibrary();
+  say(`Saved "${S.name}".`);
+}
+
+// Asks for a file, in browsers without the Open dialog the grids use.
+function askForFile(extension) {
+  return new Promise((resolve) => {
+    const input = $("file-input");
+    input.value = "";
+    input.accept = extension;
+    input.oncancel = () => resolve(null);
+    input.onchange = async () => {
+      const [chosen] = input.files;
+      resolve(chosen ? { name: chosen.name.replace(/\.[^.]+$/, ""), bytes: new Uint8Array(await chosen.arrayBuffer()) } : null);
+    };
+    input.click();
+  });
+}
+
+async function openPattern() {
+  const key = NamedFile.newKey();
+  const canSave = patternFiles.supported();
+  const opened = canSave ? await patternFiles.open(key, libraryReady() ? { startIn: library.folder } : {}) : await askForFile(".detour");
+  if (!opened) return;
+  const name = opened.name.slice(0, 40);
+  setPattern({ ...DetourFiles.readPattern(opened.bytes), name }, `Opened "${name}". Undo brings back what you had.`, canSave ? { label: name, key } : null);
+}
+
+function loadChosen(value) {
+  const index = Number(value.slice(1));
+  if (value[0] === "l") {
+    const item = library.items[index];
+    const name = baseOf(item.name).slice(0, 40);
+    setPattern({ ...DetourFiles.readPattern(item.bytes), name }, `Loaded "${name}". Undo brings back what you had.`, { label: name, path: item.name });
+    return;
+  }
+  const pattern = (value[0] === "p" ? PRE : saved)[index];
+  if (pattern) setPattern(pattern, `Loaded "${pattern.name}". Undo brings back what you had.`);
 }
 
 function deletePattern() {
   const { name } = S;
+  if (!window.confirm(`Delete "${name}" from the patterns saved in this browser? It stays on the board.`)) return;
   saved = saved.filter((item) => item.name !== name);
   store.set("saved", saved);
   drawPatterns();
-  say(`Deleted ${name} from the saved list. It is still on the board.`);
+  say(`Deleted "${name}" from this browser. It is still on the board.`);
+}
+
+/* ---------- sessions ---------- */
+let sessionName = "Detour session";
+
+async function saveSession() {
+  // Without the folder's patterns, the session would be missing them.
+  if (library.status === "permission") {
+    if (!await library.choose()) return;
+    renderLibrary();
+  }
+  if (libraryReady()) await library.refresh();
+  const patterns = [...libraryPatterns(), ...saved.map((pattern) => ({ name: pattern.name, pattern }))];
+  const bytes = DetourFiles.packSession({ board: S, patterns, routes, noteInput, volume: Number($("vol").value) });
+  if (sessionFiles.supported()) {
+    const done = await sessionFiles.saveAs("session", sessionName, bytes, libraryReady() ? { startIn: library.folder } : {});
+    if (!done) return;
+    sessionName = done.name;
+  } else download(`${sessionName}.detoursession`, bytes, "application/json");
+  say(`Saved the session "${sessionName}": the board, ${count(patterns.length, "saved pattern")}, and your outputs.`);
+}
+
+async function openSession() {
+  const opened = sessionFiles.supported() ? await sessionFiles.open("session", libraryReady() ? { startIn: library.folder } : {}) : await askForFile(".detoursession");
+  if (!opened) return;
+  const session = DetourFiles.readSession(opened.bytes);
+  const existing = [...libraryPatterns(), ...saved.map((pattern) => ({ name: pattern.name, pattern }))];
+  const extra = DetourFiles.missing(session.patterns, existing);
+  const place = libraryReady() ? "your library folder" : "this browser";
+  if (!window.confirm(`Open the session "${opened.name}"?\n\nIt replaces the pattern on the board, which Undo brings back, and sets each voice's output and channel.${extra.length ? ` It also adds ${count(extra.length, "pattern")} to ${place}.` : ""}`)) return;
+  sessionName = opened.name;
+  for (const { name, pattern } of extra) {
+    if (libraryReady()) await library.add(baseOf(name), DetourFiles.packPattern(pattern), {}, dirOf(name));
+    else saved.push({ ...pattern, name: SoundFolder.uniqueName(baseOf(name).slice(0, 36), saved.map((item) => item.name)) });
+  }
+  const kept = libraryReady() || store.set("saved", saved);
+  session.routes.forEach((route, index) => Object.assign(routes[index], route));
+  ({ noteInput } = session);
+  store.set("noteInput", noteInput);
+  $("vol").value = session.volume;
+  store.set("vol", session.volume);
+  setVolume();
+  saveRoutes();
+  setPattern(session.board, `Opened the session "${opened.name}"${extra.length ? `, and added ${count(extra.length, "pattern")} to ${place}` : ""}.${kept ? "" : " This browser wouldn't keep the added patterns, so they'll go when you close the page."}`);
+}
+
+/* ---------- MIDI files and codes ---------- */
+function download(name, bytes, type) {
+  const anchor = document.createElement("a");
+  anchor.href = URL.createObjectURL(new Blob([bytes], { type }));
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 10000);
+}
+
+const channels = () => routes.map((route) => route.ch);
+const fileName = () => SoundFolder.cleanName(S.name) || "Detour";
+
+// Saves the last whole bars that played, up to 8, from every voice.
+async function keepHeard() {
+  const end = engine ? Math.floor(engine.tick / BAR) * BAR : 0;
+  const from = Math.max(heardFrom, end - 8 * BAR);
+  const bars = (end - from) / BAR;
+  const heard = played.filter((event) => event.tick >= from && event.tick < end);
+  if (!(bars >= 1) || !heard.length) {
+    say(bars >= 1 ? "Those bars had no notes, so there's nothing to keep." : "Play at least one whole bar first.", true);
+    return;
+  }
+  const now = new Date();
+  const two = (value) => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}.${two(now.getMinutes())}.${two(now.getSeconds())}`;
+  const name = `${fileName()} ${stamp}`;
+  const bytes = Detour.midiFile(heard, heardBpm, { from, channels: channels() });
+  if (libraryReady()) await (await library.subfolder("Takes", ".mid")).write(name, bytes);
+  else download(`${name}.mid`, bytes, "audio/midi");
+  say(`Kept the last ${bars === 1 ? "bar" : `${bars} bars`} you heard as "${name}.mid", in ${libraryReady() ? "the Takes folder in your library" : "Downloads"}.`);
 }
 
 function exportMidi() {
-  const data = new Blob([Detour.smf(S, Number($("bars").value), routes.map((route) => route.ch))], { type: "audio/midi" });
-  const anchor = document.createElement("a");
-  anchor.href = URL.createObjectURL(data);
-  anchor.download = `${S.name.replace(/[^\w -]/g, "") || "detour"}.mid`;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(anchor.href), 10000);
-  say(`Exported ${anchor.download}. Chance rules were rolled afresh for it.`);
+  download(`${fileName()}.mid`, Detour.smf(S, Number($("bars").value), channels()), "audio/midi");
+  say(`Exported ${fileName()}.mid. Chance rules were rolled afresh for it.`);
 }
 
 async function copyCode() {
@@ -653,15 +957,16 @@ function loadCode() {
 }
 
 function randomNotes() {
-  const scale = SCALES[$("scale").value];
-  const root = Number($("root").value);
+  const key = S.key || Detour.guessKey(S) || { root: 0, scale: "minorPentatonic" };
+  const { root } = key;
+  const scale = SCALES[key.scale].intervals;
   edit(() => S.steps.slice(0, S.size).forEach((step) => {
     if (step.m === "skip") return;
     step.m = Math.random() < 0.14 ? "rest" : "note";
     const degree = Math.floor(Math.random() * scale.length * 2);
     step.n = [48 + root + scale[degree % scale.length] + 12 * Math.floor(degree / scale.length)];
   }));
-  say("New notes. Undo brings the old ones back.");
+  say(`New notes in ${keyName(key)}. Undo brings the old ones back.`);
 }
 
 function randomDetours() {
@@ -694,8 +999,8 @@ options("v_oct", [3, 2, 1, 0, -1, -2, -3].map((value) => [value, signed(value)])
 options("v_plen", numbers(16));
 options("s_size", [4, 8, 12, 16, 24, 32, 48, 64].map((value) => [value, value]));
 options("s_lift", Array.from({ length: 49 }, (_, index) => [24 - index, `${signed(24 - index)} semitones`]));
-options("root", NN.map((name, index) => [index, name]));
-options("scale", Object.keys(SCALES).map((name) => [name, name]));
+options("root", [["off", "Off"], ...NN.map((name, index) => [index, name])]);
+options("scale", [["off", "Off"], ...Object.entries(SCALES).map(([id, scale]) => [id, scale.name])]);
 options("bars", [4, 8, 16, 32, 64].map((bars) => [bars, `${bars} bars`]));
 options("take-voice", numbers(VOICES).map(([number]) => [number - 1, `Voice ${number}`]));
 options("take-bars", [1, 2, 4, 8].map((bars) => [bars, bars === 1 ? "1 bar" : `${bars} bars`]));
@@ -716,14 +1021,14 @@ on("midi-connect", "click", connectMidi);
 on("play", "click", togglePlay);
 on("bpm", "input", (event) => { const value = Number(event.target.value); if (value >= 20 && value <= 300) setBpm(value); });
 on("bpm", "change", (event) => { event.target.value = S.bpm; });
+on("root", "change", (event) => setKey(event.target.value === "off" ? null : { ...lastKeyUsed, ...S.key, root: Number(event.target.value) }));
+on("scale", "change", (event) => setKey(event.target.value === "off" ? null : { ...lastKeyUsed, ...S.key, scale: event.target.value }));
+on("move-notes", "change", () => store.set("moveNotes", $("move-notes").checked));
 on("undo", "click", undo);
 on("redo", "click", redo);
 on("take", "click", copyTake);
-on("patch", "change", (event) => {
-  const { value } = event.target;
-  const pattern = (value[0] === "p" ? PRE : saved)[Number(value.slice(1))];
-  if (pattern) setPattern(pattern, `Loaded ${pattern.name}. Undo brings back what you had.`);
-});
+on("patch", "change", (event) => loadChosen(event.target.value));
+on("name", "input", (event) => edit(() => { S.name = event.target.value; }, "name"));
 on("steps", "click", (event) => { const step = event.target.closest(".st"); if (step) chooseStep(Number(step.dataset.i)); });
 on("kb", "pointerdown", (event) => {
   const key = event.target.closest("button");
@@ -777,7 +1082,13 @@ on("s_swing", "input", (event) => edit(() => { S.swing = Number(event.target.val
 on("vol", "input", () => { setVolume(); store.set("vol", Number($("vol").value)); });
 on("rnotes", "click", randomNotes);
 on("rdet", "click", randomDetours);
-on("save", "click", savePattern);
+on("save", "click", () => withFiles(savePattern));
+on("save-as", "click", () => withFiles(savePatternAs));
+on("open", "click", () => withFiles(openPattern));
+on("library-folder", "click", () => withFiles(chooseLibrary));
+on("session-save", "click", () => withFiles(saveSession));
+on("session-open", "click", () => withFiles(openSession));
+on("keep", "click", () => withFiles(keepHeard));
 on("delp", "click", deletePattern);
 on("mid", "click", exportMidi);
 on("copy", "click", copyCode);
@@ -819,8 +1130,13 @@ const isTyping = ({ target, key }) => /^(INPUT|SELECT|TEXTAREA)$/.test(target.ta
 
 addEventListener("keydown", (event) => {
   if (event.key === "Tab") tabbed = true;
-  if (isTyping(event) || $("help").open) return;
   const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && key === "s") {
+    event.preventDefault();
+    if (!event.repeat) withFiles(event.shiftKey ? savePatternAs : savePattern);
+    return;
+  }
+  if (isTyping(event) || $("help").open) return;
   if ((event.ctrlKey || event.metaKey) && key === "z") {
     event.preventDefault();
     if (event.shiftKey) redo();
@@ -867,9 +1183,11 @@ addEventListener("pagehide", () => stop({ fromLink: true }));
 
 const kept = store.get("saved", []);
 saved = (Array.isArray(kept) ? kept : []).map(norm);
+$("move-notes").checked = store.get("moveNotes", true) !== false;
 $("vol").value = clamp(store.get("vol", 70), 0, 100, 70);
 draw();
 renderPorts();
+withFiles(restoreLibrary);
 let wide = innerWidth > 560;
 new ResizeObserver(() => {
   if (innerWidth > 560 === wide) drawArcs();
